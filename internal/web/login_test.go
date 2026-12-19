@@ -234,12 +234,12 @@ func TestMembersAPI(t *testing.T) {
 
 func TestMemberInvite(t *testing.T) {
 	s := loginServer(t)
-	inv, ok := s.Store.UseInvite(s.Store.MakeRoleInvite("ada", Member, []string{"notes", "blog"}))
-	if !ok || inv.Role != Member || strings.Join(inv.Apps, ",") != "blog,notes" {
-		t.Fatalf("member invite: %+v %v", inv, ok)
+	u, err := s.Store.RedeemInvite(s.Store.MakeRoleInvite("ada", Member, []string{"notes", "blog"}), "kit", "correct horse battery")
+	if err != nil || u.Role != Member || strings.Join(u.Apps, ",") != "blog,notes" {
+		t.Fatalf("member invite: %+v %v", u, err)
 	}
-	inv, ok = s.Store.UseInvite(s.Store.MakeInvite("ada"))
-	if !ok || inv.Role != "" {
-		t.Fatalf("admin invite: %+v %v", inv, ok)
+	u, err = s.Store.RedeemInvite(s.Store.MakeInvite("ada"), "lee", "correct horse battery")
+	if err != nil || !u.Admin() {
+		t.Fatalf("admin invite: %+v %v", u, err)
 	}
 }

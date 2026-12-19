@@ -8,7 +8,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -51,6 +53,11 @@ type User struct {
 }
 
 const Member = "member"
+
+var (
+	ErrInviteSpent = errors.New("invite already used or expired")
+	ErrNameTaken   = errors.New("username taken")
+)
 
 func (u User) Admin() bool { return u.Role != Member }
 
@@ -123,34 +130,41 @@ func (s *Store) CheckPassword(name, pw string) bool {
 	return ok && subtle.ConstantTimeCompare([]byte(h), []byte(u.Hash)) == 1
 }
 
-// SetPassword creates or updates a user; bumping Gen logs out their other sessions.
-func (s *Store) SetPassword(name, pw, invitedBy string) User {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	m := s.users()
-	prev, existed := m[name]
+func withPassword(previous User, existed bool, pw, invitedBy string) User {
 	salt := make([]byte, 16)
 	rand.Read(salt)
-	u := User{Salt: hex.EncodeToString(salt), Gen: prev.Gen + 1, Created: prev.Created, InvitedBy: prev.InvitedBy, Role: prev.Role, Apps: prev.Apps, Updated: stamp()}
+	u := User{Salt: hex.EncodeToString(salt), Gen: previous.Gen + 1, Created: previous.Created, InvitedBy: previous.InvitedBy, Role: previous.Role, Apps: previous.Apps, Updated: stamp()}
 	u.Hash = hashPassword(pw, u.Salt)
 	if !existed {
 		u.Created, u.InvitedBy = time.Now().UTC().Format(time.RFC3339), invitedBy
 	}
-	m[name] = u
-	s.saveUsers(m)
-	s.forgetRemoved(name)
-	s.changed()
 	return u
 }
 
-// SetAccess makes name an admin (role "") or a member who may use apps.
-func (s *Store) SetAccess(name, role string, apps []string) bool {
+// SetPassword creates or updates a user; bumping Gen logs out their other sessions.
+func (s *Store) SetPassword(name, pw, invitedBy string) (User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := s.users()
+	previous, existed := m[name]
+	u := withPassword(previous, existed, pw, invitedBy)
+	m[name] = u
+	if err := s.saveUsers(m); err != nil {
+		return User{}, err
+	}
+	s.forgetRemoved(name)
+	s.changed()
+	return u, nil
+}
+
+// SetAccess makes name an admin (role "") or a member who may use apps. False if there's no such user.
+func (s *Store) SetAccess(name, role string, apps []string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m := s.users()
 	u, ok := m[name]
 	if !ok {
-		return false
+		return false, nil
 	}
 	u.Role, u.Apps = role, nil
 	if role == Member {
@@ -158,9 +172,11 @@ func (s *Store) SetAccess(name, role string, apps []string) bool {
 	}
 	u.Updated = stamp()
 	m[name] = u
-	s.saveUsers(m)
+	if err := s.saveUsers(m); err != nil {
+		return false, err
+	}
 	s.changed()
-	return true
+	return true, nil
 }
 
 func cleanApps(apps []string) []string {
@@ -174,20 +190,28 @@ func cleanApps(apps []string) []string {
 	return out
 }
 
-func (s *Store) Remove(name string) bool {
+// Remove writes the tombstone before the login goes, so a failure never leaves a removal linked servers can undo.
+// False if there's no such user.
+func (s *Store) Remove(name string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m := s.users()
 	if _, ok := m[name]; !ok {
-		return false
+		return false, nil
+	}
+	tombstones := s.removed()
+	before := maps.Clone(tombstones)
+	tombstones[name] = stamp()
+	if err := s.saveRemoved(tombstones); err != nil {
+		return false, err
 	}
 	delete(m, name)
-	s.saveUsers(m)
-	r := s.removed()
-	r[name] = stamp()
-	s.saveRemoved(r)
+	if err := s.saveUsers(m); err != nil {
+		s.saveRemoved(before)
+		return false, err
+	}
 	s.changed()
-	return true
+	return true, nil
 }
 
 func (s *Store) mac(msg string) string {
@@ -292,23 +316,40 @@ func (s *Store) usedInvites() map[string]int64 {
 
 func (s *Store) InviteValid(tok string) bool { _, ok := s.checkInvite(tok); return ok }
 
-// UseInvite consumes the invite once.
-func (s *Store) UseInvite(tok string) (*invite, bool) {
+func (s *Store) saveUsedInvites(m map[string]int64) error {
+	b, _ := json.Marshal(m)
+	return config.WriteAtomic(filepath.Join(s.Dir, "used-invites.json"), b, 0o600)
+}
+
+// RedeemInvite spends the invite and creates its login (with the invite's role) as one step: the invite is
+// marked used first, and handed back if the login can't be saved.
+func (s *Store) RedeemInvite(tok, name, pw string) (User, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	inv, ok := s.checkInvite(tok)
 	if !ok {
-		return nil, false
+		return User{}, ErrInviteSpent
+	}
+	m := s.users()
+	if _, taken := m[name]; taken {
+		return User{}, ErrNameTaken
 	}
 	used := s.usedInvites()
 	now := time.Now().Unix()
-	for k, exp := range used {
-		if exp < now {
-			delete(used, k)
-		}
-	}
+	maps.DeleteFunc(used, func(_ string, expires int64) bool { return expires < now })
+	before := maps.Clone(used)
 	used[inv.Nonce] = inv.Expires
-	b, _ := json.Marshal(used)
-	config.WriteAtomic(filepath.Join(s.Dir, "used-invites.json"), b, 0o600)
-	return inv, true
+	if err := s.saveUsedInvites(used); err != nil {
+		return User{}, err
+	}
+	u := withPassword(User{}, false, pw, inv.By)
+	u.Role, u.Apps = inv.Role, inv.Apps
+	m[name] = u
+	if err := s.saveUsers(m); err != nil {
+		s.saveUsedInvites(before)
+		return User{}, err
+	}
+	s.forgetRemoved(name)
+	s.changed()
+	return u, nil
 }

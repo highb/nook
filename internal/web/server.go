@@ -4,6 +4,7 @@ package web
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -66,6 +67,12 @@ type httpError struct {
 
 func (e httpError) Error() string       { return e.msg }
 func fail(status int, msg string) error { return httpError{status, msg} }
+
+// saveFailed keeps the file path out of the response; the log has the detail.
+func saveFailed(err error) error {
+	log.Printf("saving logins: %v", err)
+	return fail(500, "Couldn't save that.")
+}
 
 type ctx struct {
 	w      http.ResponseWriter
@@ -156,13 +163,14 @@ func (s *Server) routes() []route {
 		case pw != c.str("password2"):
 			return nil, fail(400, "Passwords don't match.")
 		}
-		inv, ok := s.Store.UseInvite(c.str("token"))
-		if !ok {
+		u, err := s.Store.RedeemInvite(c.str("token"), user, pw)
+		switch {
+		case errors.Is(err, ErrInviteSpent):
 			return nil, fail(410, "This invite was already used or has expired.")
-		}
-		u := s.Store.SetPassword(user, pw, inv.By)
-		if inv.Role == Member {
-			s.Store.SetAccess(user, Member, inv.Apps)
+		case errors.Is(err, ErrNameTaken):
+			return nil, fail(400, "That username is taken.")
+		case err != nil:
+			return nil, saveFailed(err)
 		}
 		c.w.Header().Add("Set-Cookie", s.Store.SessionCookie(user, u.Gen))
 		return map[string]any{"user": user}, nil
@@ -185,7 +193,11 @@ func (s *Server) routes() []route {
 			return nil, fail(400, "You can't change your own access.")
 		}
 		role, apps := c.role()
-		if !s.Store.SetAccess(c.params["user"], role, apps) {
+		found, err := s.Store.SetAccess(c.params["user"], role, apps)
+		if err != nil {
+			return nil, saveFailed(err)
+		}
+		if !found {
 			return nil, fail(404, "No such user.")
 		}
 		return map[string]any{}, nil
@@ -194,7 +206,11 @@ func (s *Server) routes() []route {
 		if c.params["user"] == c.me {
 			return nil, fail(400, "You can't remove yourself.")
 		}
-		if !s.Store.Remove(c.params["user"]) {
+		found, err := s.Store.Remove(c.params["user"])
+		if err != nil {
+			return nil, saveFailed(err)
+		}
+		if !found {
 			return nil, fail(404, "No such user.")
 		}
 		return map[string]any{}, nil
@@ -204,7 +220,10 @@ func (s *Server) routes() []route {
 		if len(pw) < 12 || pw != c.str("password2") {
 			return nil, fail(400, "Passwords must match and be 12+ characters.")
 		}
-		u := s.Store.SetPassword(c.me, pw, "")
+		u, err := s.Store.SetPassword(c.me, pw, "")
+		if err != nil {
+			return nil, saveFailed(err)
+		}
 		c.w.Header().Add("Set-Cookie", s.Store.SessionCookie(c.me, u.Gen))
 		return map[string]any{}, nil
 	})
