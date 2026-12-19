@@ -29,6 +29,7 @@ func (s *Store) saveRemoved(m map[string]string) error {
 	return config.WriteAtomic(filepath.Join(s.Dir, "removed.json"), b, 0o600)
 }
 
+// forgetRemoved is tidying only: a login newer than its tombstone already wins in Merge, so a failed write is harmless.
 func (s *Store) forgetRemoved(name string) {
 	if r := s.removed(); r[name] != "" {
 		delete(r, name)
@@ -56,8 +57,8 @@ func (s *Store) Export() UsersExport {
 
 // Merge takes a linked server's logins: for each name the newest change wins, whether it's the login or its
 // removal. A login neither side has dated (from before linking) is left as each side has it. True if anything
-// here changed.
-func (s *Store) Merge(in UsersExport) bool {
+// here changed. Tombstones are written before logins, so a failure never leaves a removal that can be undone.
+func (s *Store) Merge(in UsersExport) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	users, removed := s.users(), s.removed()
@@ -84,9 +85,13 @@ func (s *Store) Merge(in UsersExport) bool {
 			changed = true
 		}
 	}
-	if changed {
-		s.saveUsers(users)
+	if err := s.saveRemoved(removed); err != nil {
+		return false, err
 	}
-	s.saveRemoved(removed)
-	return changed
+	if changed {
+		if err := s.saveUsers(users); err != nil {
+			return false, err
+		}
+	}
+	return changed, nil
 }

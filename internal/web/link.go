@@ -159,7 +159,13 @@ func (s *Server) linkAPI(w http.ResponseWriter, r *http.Request) {
 			apiError(w, 400, "bad request")
 			return
 		}
-		if s.Store.Merge(in) {
+		changed, err := s.Store.Merge(in)
+		if err != nil {
+			log.Printf("saving merged logins: %v", err)
+			apiError(w, 500, "couldn't save logins")
+			return
+		}
+		if changed {
 			s.Store.changed() // and on to this server's other links
 		}
 		writeJSON(w, 200, s.Store.Export())
@@ -196,8 +202,12 @@ func (s *Server) SyncUsers() (failed bool) {
 			continue
 		}
 		var in UsersExport
-		if json.Unmarshal(out, &in) == nil {
-			s.Store.Merge(in)
+		if json.Unmarshal(out, &in) != nil {
+			continue
+		}
+		if _, err := s.Store.Merge(in); err != nil {
+			log.Printf("saving logins from %s: %v", l.Name, err)
+			failed = true
 		}
 	}
 	return failed
