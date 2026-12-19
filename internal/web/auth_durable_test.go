@@ -41,7 +41,7 @@ func TestFailedLoginWritesAreErrors(t *testing.T) {
 	if !s.CheckPassword("ada", testPassword) || !s.Users()["ada"].Admin() {
 		t.Error("the login changed although every write failed")
 	}
-	if len(s.Export().Removed) != 0 {
+	if export, _ := s.Export(); len(export.Removed) != 0 {
 		t.Error("a failed removal left its tombstone behind")
 	}
 }

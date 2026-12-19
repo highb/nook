@@ -16,12 +16,9 @@ import (
 // stamp is now, for Updated and tombstones: RFC 3339 with nanoseconds, which sort as strings.
 func stamp() string { return time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z07:00") }
 
-func (s *Store) removed() map[string]string {
+func (s *Store) removed() (map[string]string, error) {
 	m := map[string]string{}
-	if b, err := readNoFollow(filepath.Join(s.Dir, "removed.json")); err == nil {
-		json.Unmarshal(b, &m)
-	}
-	return m
+	return m, s.readState("removed.json", &m)
 }
 
 func (s *Store) saveRemoved(m map[string]string) error {
@@ -31,7 +28,7 @@ func (s *Store) saveRemoved(m map[string]string) error {
 
 // forgetRemoved is tidying only: a login newer than its tombstone already wins in Merge, so a failed write is harmless.
 func (s *Store) forgetRemoved(name string) {
-	if r := s.removed(); r[name] != "" {
+	if r, err := s.removed(); err == nil && r[name] != "" {
 		delete(r, name)
 		s.saveRemoved(r)
 	}
@@ -49,10 +46,15 @@ type UsersExport struct {
 	Removed map[string]string `json:"removed"`
 }
 
-func (s *Store) Export() UsersExport {
+func (s *Store) Export() (UsersExport, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return UsersExport{Users: s.users(), Removed: s.removed()}
+	users, err := s.users()
+	if err != nil {
+		return UsersExport{}, err
+	}
+	removed, err := s.removed()
+	return UsersExport{Users: users, Removed: removed}, err
 }
 
 // Merge takes a linked server's logins: for each name the newest change wins, whether it's the login or its
@@ -61,7 +63,14 @@ func (s *Store) Export() UsersExport {
 func (s *Store) Merge(in UsersExport) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	users, removed := s.users(), s.removed()
+	users, err := s.users()
+	if err != nil {
+		return false, err
+	}
+	removed, err := s.removed()
+	if err != nil {
+		return false, err
+	}
 	changed := false
 	for name, t := range in.Removed {
 		if t > removed[name] {

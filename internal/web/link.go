@@ -168,7 +168,13 @@ func (s *Server) linkAPI(w http.ResponseWriter, r *http.Request) {
 		if changed {
 			s.Store.changed() // and on to this server's other links
 		}
-		writeJSON(w, 200, s.Store.Export())
+		out, err := s.Store.Export()
+		if err != nil {
+			log.Printf("reading logins: %v", err)
+			apiError(w, 500, "couldn't read logins")
+			return
+		}
+		writeJSON(w, 200, out)
 	case "update":
 		if _, ok := call("linkUpdate", signed); ok {
 			writeJSON(w, 200, map[string]any{})
@@ -190,11 +196,16 @@ func (s *Server) linkAPI(w http.ResponseWriter, r *http.Request) {
 
 // SyncUsers swaps logins with every linked server of your own: each takes the other's newer changes.
 func (s *Server) SyncUsers() (failed bool) {
+	export, err := s.Store.Export()
+	if err != nil {
+		log.Printf("reading logins: %v", err)
+		return true
+	}
 	for _, l := range s.links().Links {
 		if l.Kind != "same" {
 			continue
 		}
-		b, _ := json.Marshal(s.Store.Export())
+		b, _ := json.Marshal(export)
 		out, err := s.linkSend(l.ID, "/api/v1/link/users", b, time.Minute)
 		if err != nil {
 			log.Printf("logins with %s: %v", l.Name, err)

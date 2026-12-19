@@ -303,9 +303,16 @@ SITE_MAX_BYTES=1073741824
 		return core.RestartStale(o.Out, false)
 	}
 	fmt.Fprintf(o.Out, "\nnook is installed (default domain %s, server address %s).\n", s.BaseDomain, s.SSHHost)
-	store, _ := web.OpenStore(config.WebStateDir)
+	store, err := web.OpenStore(config.WebStateDir)
+	if err != nil {
+		return fmt.Errorf("the dashboard's logins: %w", err)
+	}
 	chownTree(config.WebStateDir, wuid, wgid)
-	if !store.HasUsers() {
+	hasUsers, err := store.HasUsers()
+	if err != nil {
+		return fmt.Errorf("the dashboard's logins: %w", err)
+	}
+	if !hasUsers {
 		d := config.LoadDashboard()
 		fmt.Fprintf(o.Out, "\nOpen this to create your admin login (one use, 24 hours). The certificate is self-signed, so accept the warning:\n  https://%s:%s/invite?t=%s\nThen set the dashboard's address on its Domains page. Lost it? Run: nook-admin invite\n", s.SSHHost, d.IPPort, store.MakeInvite(""))
 	}
