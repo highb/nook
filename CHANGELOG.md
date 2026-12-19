@@ -1,5 +1,11 @@
 # nook
 
+## 1.61.3
+
+### Patch Changes
+
+- 65665fa: Login files that can't be read or parsed are no longer treated as empty: nothing is saved over them, nobody is let in, and the install no longer offers a first-admin invite as if there were no users.
+
 ## 1.61.2
 
 ### Patch Changes
