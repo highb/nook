@@ -5,7 +5,14 @@ import "testing"
 func TestUsersMerge(t *testing.T) {
 	a, _ := OpenStore(t.TempDir())
 	b, _ := OpenStore(t.TempDir())
-	swap := func() { a.Merge(b.Export()); b.Merge(a.Export()) }
+	export := func(s *Store) UsersExport {
+		out, err := s.Export()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	swap := func() { a.Merge(export(b)); b.Merge(export(a)) }
 
 	a.SetPassword("adam", "correct horse battery 1", "")
 	b.SetPassword("sam", "correct horse battery 2", "")
@@ -27,7 +34,7 @@ func TestUsersMerge(t *testing.T) {
 	}
 
 	// a removal crosses, and an older copy doesn't bring the login back
-	old := b.Export()
+	old := export(b)
 	a.Remove("sam")
 	swap()
 	if _, ok := b.Users()["sam"]; ok {
@@ -46,7 +53,7 @@ func TestUsersMerge(t *testing.T) {
 
 	// logins from before linking (no date) are left as each side has them: separate, never lost
 	c, _ := OpenStore(t.TempDir())
-	m := c.users()
+	m, _ := c.users()
 	m["adam"] = User{Salt: "00", Hash: "ff", Gen: 1}
 	c.saveUsers(m)
 	c.Merge(UsersExport{Users: map[string]User{"adam": {Salt: "11", Hash: "ee", Gen: 1}}})

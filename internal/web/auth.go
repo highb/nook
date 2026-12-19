@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -10,6 +11,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
@@ -26,8 +30,9 @@ import (
 )
 
 const (
-	sessionDays = 30
-	inviteHours = 24
+	sessionDays       = 30
+	inviteHours       = 24
+	maxStateFileBytes = 4 << 20
 )
 
 // Store keeps dashboard users, the signing secret and used invites in the web user's own folder.
@@ -71,15 +76,34 @@ func readNoFollow(path string) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	buf := make([]byte, 0, 4096)
-	tmp := make([]byte, 4096)
-	for {
-		n, err := f.Read(tmp)
-		buf = append(buf, tmp[:n]...)
-		if err != nil || len(buf) > 4<<20 {
-			return buf, nil
-		}
+	b, err := io.ReadAll(io.LimitReader(f, maxStateFileBytes+1))
+	if err != nil {
+		return nil, err
 	}
+	if len(b) > maxStateFileBytes {
+		return nil, fmt.Errorf("%s is over %d bytes", path, maxStateFileBytes)
+	}
+	return b, nil
+}
+
+// readState fills into from a JSON file in the store's folder. A file that isn't there yet, or is empty (a write
+// cut short by losing power), is empty state; one that can't be read or parsed is an error, so nothing is ever
+// saved over it.
+func (s *Store) readState(file string, into any) error {
+	b, err := readNoFollow(filepath.Join(s.Dir, file))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if len(bytes.TrimSpace(b)) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(b, into); err != nil {
+		return fmt.Errorf("%s: %w", file, err)
+	}
+	return nil
 }
 
 func OpenStore(dir string) (*Store, error) {
@@ -87,6 +111,9 @@ func OpenStore(dir string) (*Store, error) {
 	s := &Store{Dir: dir}
 	path := filepath.Join(dir, "secret")
 	b, err := readNoFollow(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
 	if err != nil {
 		key := make([]byte, 32)
 		rand.Read(key)
@@ -99,12 +126,9 @@ func OpenStore(dir string) (*Store, error) {
 	return s, nil
 }
 
-func (s *Store) users() map[string]User {
+func (s *Store) users() (map[string]User, error) {
 	m := map[string]User{}
-	if b, err := readNoFollow(filepath.Join(s.Dir, "users.json")); err == nil {
-		json.Unmarshal(b, &m)
-	}
-	return m
+	return m, s.readState("users.json", &m)
 }
 
 func (s *Store) saveUsers(m map[string]User) error {
@@ -112,8 +136,25 @@ func (s *Store) saveUsers(m map[string]User) error {
 	return config.WriteAtomic(filepath.Join(s.Dir, "users.json"), b, 0o600)
 }
 
-func (s *Store) Users() map[string]User { s.mu.Lock(); defer s.mu.Unlock(); return s.users() }
-func (s *Store) HasUsers() bool         { return len(s.Users()) > 0 }
+// Users is every login. When they can't be read it's none, so nobody is let in, and the reason is logged.
+func (s *Store) Users() map[string]User {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, err := s.users()
+	if err != nil {
+		log.Printf("reading logins: %v", err)
+		return map[string]User{}
+	}
+	return m
+}
+
+// HasUsers errors when the logins can't be read: that isn't the same as there being none.
+func (s *Store) HasUsers() (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, err := s.users()
+	return len(m) > 0, err
+}
 
 func hashPassword(pw, salt string) string {
 	k, _ := scrypt.Key([]byte(pw), []byte(salt), 16384, 8, 1, 64) // Node scryptSync defaults
@@ -145,7 +186,10 @@ func withPassword(previous User, existed bool, pw, invitedBy string) User {
 func (s *Store) SetPassword(name, pw, invitedBy string) (User, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	m := s.users()
+	m, err := s.users()
+	if err != nil {
+		return User{}, err
+	}
 	previous, existed := m[name]
 	u := withPassword(previous, existed, pw, invitedBy)
 	m[name] = u
@@ -161,7 +205,10 @@ func (s *Store) SetPassword(name, pw, invitedBy string) (User, error) {
 func (s *Store) SetAccess(name, role string, apps []string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	m := s.users()
+	m, err := s.users()
+	if err != nil {
+		return false, err
+	}
 	u, ok := m[name]
 	if !ok {
 		return false, nil
@@ -195,11 +242,17 @@ func cleanApps(apps []string) []string {
 func (s *Store) Remove(name string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	m := s.users()
+	m, err := s.users()
+	if err != nil {
+		return false, err
+	}
 	if _, ok := m[name]; !ok {
 		return false, nil
 	}
-	tombstones := s.removed()
+	tombstones, err := s.removed()
+	if err != nil {
+		return false, err
+	}
 	before := maps.Clone(tombstones)
 	tombstones[name] = stamp()
 	if err := s.saveRemoved(tombstones); err != nil {
@@ -295,7 +348,11 @@ func (s *Store) checkInvite(tok string) (*invite, bool) {
 	if exp < time.Now().Unix() {
 		return nil, false
 	}
-	used := s.usedInvites()
+	used, err := s.usedInvites()
+	if err != nil {
+		log.Printf("reading used invites: %v", err)
+		return nil, false
+	}
 	if _, ok := used[f[2]]; ok {
 		return nil, false
 	}
@@ -306,12 +363,9 @@ func (s *Store) checkInvite(tok string) (*invite, bool) {
 	return inv, true
 }
 
-func (s *Store) usedInvites() map[string]int64 {
+func (s *Store) usedInvites() (map[string]int64, error) {
 	m := map[string]int64{}
-	if b, err := readNoFollow(filepath.Join(s.Dir, "used-invites.json")); err == nil {
-		json.Unmarshal(b, &m)
-	}
-	return m
+	return m, s.readState("used-invites.json", &m)
 }
 
 func (s *Store) InviteValid(tok string) bool { _, ok := s.checkInvite(tok); return ok }
@@ -330,11 +384,17 @@ func (s *Store) RedeemInvite(tok, name, pw string) (User, error) {
 	if !ok {
 		return User{}, ErrInviteSpent
 	}
-	m := s.users()
+	m, err := s.users()
+	if err != nil {
+		return User{}, err
+	}
 	if _, taken := m[name]; taken {
 		return User{}, ErrNameTaken
 	}
-	used := s.usedInvites()
+	used, err := s.usedInvites()
+	if err != nil {
+		return User{}, err
+	}
 	now := time.Now().Unix()
 	maps.DeleteFunc(used, func(_ string, expires int64) bool { return expires < now })
 	before := maps.Clone(used)
