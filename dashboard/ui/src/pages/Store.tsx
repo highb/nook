@@ -69,7 +69,8 @@ export default function Store() {
   const pollNow = watchJobs();
   // a job that just finished changes versions and the list: read it again
   createEffect(on(() => jobs().filter((j) => j.done).map((j) => j.app + j.updated).join(), (k, prev) => { if (prev !== undefined && k !== prev) refetch(); }));
-  const installing = () => jobs().filter((j) => j.action === "install" && (running(j) || (j.error && !data()?.installed.some((r) => r.app === j.app))));
+  // Installed rows already show live progress, even before the install job finishes.
+  const installing = () => jobs().filter((j) => j.action === "install" && (running(j) || j.error) && !data()?.installed.some((r) => r.app === j.app));
 
   // A storefront's "Install on nook" lands here: /store/install?app=ID&catalog=official, or &source=owner/repo
   // for a community catalog, which is offered for adding first.
