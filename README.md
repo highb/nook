@@ -302,7 +302,7 @@ nook-admin store policy APP off|notify|patch|minor|all
 
 ![Domains](docs/screens/domains-desktop.png)
 
-- **Default domain** (`BASE_DOMAIN`): site folders without a dot are subdomains of it.
+- **Default domain** (`BASE_DOMAIN`): site folders without a dot are subdomains of it. If you install without a domain, nook uses the non-resolving placeholder `nook.invalid`. Set your domain on the Domains page before publishing.
 - **Grants**, per app, in `/etc/nook/grants`:
   - `domain client.com`: `client.com` and every `*.client.com`
   - `sub client.com`: `*.client.com` only (use this for a shared domain)

@@ -98,6 +98,8 @@ func WriteAtomic(path string, data []byte, mode os.FileMode) error {
 	return os.Rename(tmp, path)
 }
 
+const PlaceholderDomain = "nook.invalid"
+
 // Settings is /etc/nook/config with defaults.
 type Settings struct {
 	BaseDomain, SSHHost, MemoryMax, CPUQuota, TasksMax string
@@ -106,8 +108,10 @@ type Settings struct {
 	SiteMaxBytes                                       int64
 }
 
-func Load() Settings {
-	m := Read(ConfigFile)
+func Load() Settings { return load(ConfigFile) }
+
+func load(path string) Settings {
+	m := Read(path)
 	get := func(k, def string) string {
 		if v := m[k]; v != "" {
 			return v
@@ -125,7 +129,7 @@ func Load() Settings {
 		maxBytes = 1 << 30
 	}
 	return Settings{
-		BaseDomain: get("BASE_DOMAIN", "sparkstonepdx.com"), SSHHost: get("SSH_HOST", ""),
+		BaseDomain: get("BASE_DOMAIN", PlaceholderDomain), SSHHost: get("SSH_HOST", ""),
 		MemoryMax: get("APP_MEMORY_MAX", "256M"), CPUQuota: get("APP_CPU_QUOTA", "50%"), TasksMax: get("APP_TASKS_MAX", "256"),
 		PortMin: atoi("PORT_MIN", 20000), PortMax: atoi("PORT_MAX", 29999),
 		Reserved:     strings.Fields(get("RESERVED_SUBDOMAINS", "www mail admin")),

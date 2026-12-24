@@ -121,7 +121,7 @@ func Run(o Opts) error {
 	if !fileExists(config.ConfigFile) {
 		base := o.BaseDomain
 		if base == "" {
-			base = "sparkstonepdx.com"
+			base = config.PlaceholderDomain
 		}
 		ip := o.SSHHost
 		if ip == "" {
